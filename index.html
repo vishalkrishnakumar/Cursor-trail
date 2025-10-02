@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Cursor Trail — Gradient + Glow + Fade</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  :root { --bg: #0b0f1a; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    background: var(--bg);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  /* Uncomment to hide the default cursor */
+  /* body { cursor: none; } */
+  svg { width: 100vw; height: 100vh; display: block; }
+  .particle { pointer-events: none; }
+</style>
+</head>
+<body>
+<svg id="canvas" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="6" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <path id="feather" d="M0,-12 Q8,0 0,12 Q-8,0 0,-12 Z"/>
+    <circle id="spark" r="4"/>
+  </defs>
+  <g id="trail"></g>
+  <g id="particles"></g>
+</svg>
+
+<script>
+// ========= Cursor Animation =========
+const svg = document.getElementById('canvas');
+const trailGroup = document.getElementById('trail');
+const particlesGroup = document.getElementById('particles');
+
+let w = window.innerWidth, h = window.innerHeight;
+window.addEventListener('resize', () => { w = window.innerWidth; h = window.innerHeight; });
+
+// CONFIG
+const N = 48, BASE_HUE = 190, HUE_STEP = 4;
+const MAX_SCALE = 1.15, MIN_SCALE = 0.55;
+const FOLLOW_STIFFNESS = 0.22, ROT_JITTER = 0.6;
+const particleTTL = 700;
+
+// STATE
+const elems = [];
+let prevPointer = { x: w/2, y: h/2 };
+const pointer = { x: w/2, y: h/2 };
+
+// MOUSE / TOUCH
+function setPointerFromEvent(e){
+  if(e.touches && e.touches[0]){ pointer.x = e.touches[0].clientX; pointer.y = e.touches[0].clientY; }
+  else { pointer.x = e.clientX; pointer.y = e.clientY; }
+}
+window.addEventListener('mousemove', setPointerFromEvent, {passive:true});
+window.addEventListener('touchmove', setPointerFromEvent, {passive:true});
+
+// BUILD TRAIL ELEMENTS
+for(let i=0;i<N;i++){
+  const use = document.createElementNS('http://www.w3.org/2000/svg','use');
+  use.setAttributeNS(null,'href','#feather');
+  use.setAttribute('transform',`translate(${w/2},${h/2}) scale(0.8)`);
+  use.setAttribute('fill',`hsl(${(BASE_HUE+i*HUE_STEP)%360} 100% 60%)`);
+  use.setAttribute('opacity', String(1 - i/(N+6)));
+  use.setAttribute('filter','url(#glow)');
+  trailGroup.appendChild(use);
+  elems.push({ use, x:w/2, y:h/2, vx:0, vy:0 });
+}
+
+// HELPER
+function dist(a,b){ const dx=a.x-b.x,dy=a.y-b.y; return Math.sqrt(dx*dx+dy*dy); }
+
+// CLICK SPARKS
+function spawnClickSparks(x,y){
+  const count=12;
+  for(let i=0;i<count;i++){
+    const t=Math.random()*Math.PI*2, speed=1+Math.random()*6;
+    let vx=Math.cos(t)*speed, vy=Math.sin(t)*speed;
+    const node=document.createElementNS('http://www.w3.org/2000/svg','use');
+    node.setAttributeNS(null,'href','#spark');
+    node.setAttribute('class','particle');
+    node.setAttribute('fill',`hsl(${(BASE_HUE+Math.random()*60)%360} 100% 70%)`);
+    node.setAttribute('opacity','1');
+    node.setAttribute('transform',`translate(${x},${y}) scale(1)`);
+    particlesGroup.appendChild(node);
+
+    const start=performance.now();
+    const life=particleTTL*(0.7+Math.random()*0.8);
+    (function animateParticle(el,px,py,vx0,vy0,t0,ttl){
+      function frame(ts){
+        const age=ts-t0;
+        const p=age/ttl;
+        if(p>=1){ el.remove(); return; }
+        vx0*=0.98; vy0*=0.98;
+        px+=vx0; py+=vy0+0.15*p;
+        const scale=0.4+(1-p)*0.8;
+        el.setAttribute('transform',`translate(${px},${py}) scale(${scale})`);
+        el.setAttribute('opacity',String(1-p));
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    })(node,x,y,vx,vy,start,life);
+  }
+}
+window.addEventListener('click', e => { setPointerFromEvent(e); spawnClickSparks(pointer.x,pointer.y); }, {passive:true});
+
+// ANIMATION LOOP
+let lastTime = performance.now();
+function run(now=performance.now()){
+  requestAnimationFrame(run);
+  const dt = Math.min(40, now-lastTime); lastTime=now;
+  const dx=pointer.x-prevPointer.x, dy=pointer.y-prevPointer.y;
+  const speed=Math.sqrt(dx*dx+dy*dy)/(dt||1);
+  const headScale = Math.min(MAX_SCALE, MIN_SCALE+Math.tanh(speed*0.07)*(MAX_SCALE-MIN_SCALE));
+
+  // head
+  const head = elems[0];
+  head.x+=(pointer.x-head.x)*0.45;
+  head.y+=(pointer.y-head.y)*0.45;
+  const headAngle=Math.atan2(pointer.y-head.y,pointer.x-head.x)*180/Math.PI;
+  head.use.setAttribute('transform',`translate(${head.x},${head.y}) rotate(${headAngle}) scale(${headScale})`);
+
+  // tail
+  for(let i=1;i<N;i++){
+    const e=elems[i], prev=elems[i-1];
+    const vx=prev.x-e.x, vy=prev.y-e.y;
+    e.x+=vx*FOLLOW_STIFFNESS; e.y+=vy*FOLLOW_STIFFNESS;
+    const angleDeg=Math.atan2(e.y-prev.y,e.x-prev.x)*180/Math.PI;
+    const t=i/N;
+    const scale=MIN_SCALE+(1-t)*(headScale-MIN_SCALE)*(0.9+0.2*Math.sin(now*0.002+i));
+    const jitter=Math.sin(now*0.004+i)*ROT_JITTER*(1-t);
+    const hue=(BASE_HUE+i*HUE_STEP)%360;
+    e.use.setAttribute('fill',`hsl(${hue} 100% ${60-i*0.25}%)`);
+    e.use.setAttribute('opacity',String(Math.max(0.06,1-i/(N*0.9))));
+    e.use.setAttribute('transform',`translate(${e.x},${e.y}) rotate(${angleDeg+jitter}) scale(${scale})`);
+  }
+
+  prevPointer.x=pointer.x; prevPointer.y=pointer.y;
+}
+requestAnimationFrame(run);
+</script>
+</body>
+</html>
